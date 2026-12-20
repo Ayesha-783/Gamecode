@@ -1,0 +1,71 @@
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace VoidSalvage
+{
+    public enum GameState
+    {
+        Start,
+        Playing,
+        GameOver,
+        Victory
+    }
+
+    public enum EnemyKind
+    {
+        Scout,      // Level 1: steady downward drift
+        Raider,     // Level 2: zig-zags and shoots back
+        Carrier     // Level 3: heavy armored ship, takes multiple hits
+    }
+
+    public class Enemy
+    {
+        public PictureBox Sprite { get; set; }
+        public EnemyKind Kind { get; set; }
+        public int Hp { get; set; }
+        public int MaxHp { get; set; }
+        public int SpeedX { get; set; }
+        public int SpeedY { get; set; }
+        public int Points { get; set; }
+        public int FireCooldown { get; set; }
+        public int FlashTicks { get; set; } // white hit-flash animation timer
+    }
+
+    public class ExplosionEffect
+    {
+        public float X { get; set; }
+        public float Y { get; set; }
+        public float Radius { get; set; }
+        public float MaxRadius { get; set; }
+        public int Life { get; set; }
+        public int MaxLife { get; set; }
+        public Color BaseColor { get; set; }
+    }
+
+    public class SparkParticle
+    {
+        public float X { get; set; }
+        public float Y { get; set; }
+        public float Vx { get; set; }
+        public float Vy { get; set; }
+        public int Life { get; set; }
+        public Color Color { get; set; }
+    }
+
+    public class FloatingText
+    {
+        public float X { get; set; }
+        public float Y { get; set; }
+        public string Text { get; set; }
+        public Color Color { get; set; }
+        public int Life { get; set; }
+    }
+
+    public class StarDot
+    {
+        public float X { get; set; }
+        public float Y { get; set; }
+        public float Speed { get; set; }
+        public int Size { get; set; }
+    }
+}

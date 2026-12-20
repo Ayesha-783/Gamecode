@@ -1,0 +1,897 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace VoidSalvage
+{
+    public class Form1 : Form
+    {
+        // Window & loop settings
+        private const int GameWidth = 760;
+        private const int GameHeight = 620;
+        private readonly Timer gameTimer = new Timer();
+        private readonly Random rng = new Random();
+
+        // Game state & stats
+        private GameState state = GameState.Start;
+        private int score = 0;
+        private int highScore = 0;
+        private int lives = 3;
+        private int level = 1;
+        private int combo = 1;
+        private int comboTimer = 0;
+        private int invulnTicks = 0;
+        private int shakeTicks = 0;
+        private int spawnCooldown = 25;
+        private int fireCooldown = 0;
+        private int levelBannerTicks = 0;
+
+        // Creative twist: blaster heat gauge (0..100)
+        private float heat = 0f;
+        private bool overheated = false;
+
+        // Input tracking (works with zero extra NuGet packages)
+        // If your instructor requires EZInput, swap keysHeld.Contains(...) with Keyboard.IsKeyPressed(...)
+        private readonly HashSet<Keys> keysHeld = new HashSet<Keys>();
+
+        // Active entities
+        private PictureBox playerBox;
+        private readonly List<PictureBox> playerBullets = new List<PictureBox>();
+        private readonly List<PictureBox> enemyBullets = new List<PictureBox>();
+        private readonly List<Enemy> enemies = new List<Enemy>();
+
+        // Animations & polish
+        private readonly List<ExplosionEffect> explosions = new List<ExplosionEffect>();
+        private readonly List<SparkParticle> sparks = new List<SparkParticle>();
+        private readonly List<FloatingText> popups = new List<FloatingText>();
+        private readonly List<StarDot> stars = new List<StarDot>();
+
+        // Procedural sprites (swap with Properties.Resources.* if you want to use your own PNGs)
+        private Image playerImg;
+        private Image bulletImg;
+        private Image enemyBulletImg;
+        private Image scoutImg;
+        private Image raiderImg;
+        private Image carrierImg;
+
+        public Form1()
+        {
+            Text = "Void Salvage";
+            ClientSize = new Size(GameWidth, GameHeight);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Color.FromArgb(10, 12, 22);
+
+            // Same anti-flicker trick from the lecture
+            DoubleBuffered = true;
+            KeyPreview = true;
+
+            BuildSprites();
+            BuildStarfield();
+            SetupPlayer();
+
+            KeyDown += Form1_KeyDown;
+            KeyUp += Form1_KeyUp;
+
+            gameTimer.Interval = 20; // ~50 FPS
+            gameTimer.Tick += GameLoop_Tick;
+            gameTimer.Start();
+        }
+
+        private void SetupPlayer()
+        {
+            playerBox = new PictureBox
+            {
+                Size = new Size(52, 46),
+                Image = playerImg,
+                SizeMode = PictureBoxSizeMode.StretchImage,
+                BackColor = Color.Transparent,
+                Left = (GameWidth - 52) / 2,
+                Top = GameHeight - 90,
+                Visible = false
+            };
+            Controls.Add(playerBox);
+        }
+
+        private void BuildStarfield()
+        {
+            stars.Clear();
+            for (int i = 0; i < 65; i++)
+            {
+                int layer = rng.Next(1, 4);
+                stars.Add(new StarDot
+                {
+                    X = rng.Next(0, GameWidth),
+                    Y = rng.Next(0, GameHeight),
+                    Speed = layer * 1.15f,
+                    Size = layer == 3 ? 3 : (layer == 2 ? 2 : 1)
+                });
+            }
+        }
+
+        // Creates simple sharp arcade sprites in memory so the project runs immediately
+        private void BuildSprites()
+        {
+            playerImg = MakeShipSprite(52, 46, Color.FromArgb(72, 202, 228), Color.FromArgb(220, 245, 255), true);
+            scoutImg = MakeShipSprite(42, 34, Color.FromArgb(255, 118, 117), Color.FromArgb(255, 234, 167), false);
+            raiderImg = MakeRaiderSprite(46, 38);
+            carrierImg = MakeCarrierSprite(78, 54);
+
+            bulletImg = new Bitmap(8, 20);
+            using (var g = Graphics.FromImage(bulletImg))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.FillEllipse(Brushes.Cyan, 1, 0, 6, 18);
+                g.FillEllipse(Brushes.White, 2, 2, 4, 10);
+            }
+
+            enemyBulletImg = new Bitmap(10, 14);
+            using (var g = Graphics.FromImage(enemyBulletImg))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.FillEllipse(Brushes.OrangeRed, 1, 1, 8, 12);
+                g.FillEllipse(Brushes.Yellow, 3, 3, 4, 6);
+            }
+        }
+
+        private Image MakeShipSprite(int w, int h, Color bodyColor, Color cockpitColor, bool pointingUp)
+        {
+            var bmp = new Bitmap(w, h);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                PointF[] hull = pointingUp
+                    ? new[]
+                    {
+                        new PointF(w * 0.5f, 2),
+                        new PointF(w * 0.94f, h - 8),
+                        new PointF(w * 0.65f, h - 14),
+                        new PointF(w * 0.5f, h - 4),
+                        new PointF(w * 0.35f, h - 14),
+                        new PointF(w * 0.06f, h - 8)
+                    }
+                    : new[]
+                    {
+                        new PointF(w * 0.5f, h - 2),
+                        new PointF(w * 0.94f, 8),
+                        new PointF(w * 0.66f, 12),
+                        new PointF(w * 0.5f, 3),
+                        new PointF(w * 0.34f, 12),
+                        new PointF(w * 0.06f, 8)
+                    };
+
+                using (var b = new SolidBrush(bodyColor))
+                    g.FillPolygon(b, hull);
+                using (var p = new Pen(Color.White, 1.5f))
+                    g.DrawPolygon(p, hull);
+                using (var c = new SolidBrush(cockpitColor))
+                    g.FillEllipse(c, w * 0.38f, h * 0.3f, w * 0.24f, h * 0.3f);
+            }
+            return bmp;
+        }
+
+        private Image MakeRaiderSprite(int w, int h)
+        {
+            var bmp = new Bitmap(w, h);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                PointF[] pts =
+                {
+                    new PointF(w * 0.5f, h - 2),
+                    new PointF(w - 2, h * 0.4f),
+                    new PointF(w * 0.72f, 4),
+                    new PointF(w * 0.5f, 13),
+                    new PointF(w * 0.28f, 4),
+                    new PointF(2, h * 0.4f)
+                };
+                using (var b = new SolidBrush(Color.FromArgb(255, 159, 67)))
+                    g.FillPolygon(b, pts);
+                using (var p = new Pen(Color.FromArgb(255, 240, 180), 1.5f))
+                    g.DrawPolygon(p, pts);
+                g.FillEllipse(Brushes.Crimson, w * 0.39f, h * 0.36f, w * 0.22f, h * 0.26f);
+            }
+            return bmp;
+        }
+
+        private Image MakeCarrierSprite(int w, int h)
+        {
+            var bmp = new Bitmap(w, h);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                PointF[] pts =
+                {
+                    new PointF(6, 8),
+                    new PointF(w - 6, 8),
+                    new PointF(w - 2, h * 0.55f),
+                    new PointF(w * 0.72f, h - 4),
+                    new PointF(w * 0.28f, h - 4),
+                    new PointF(2, h * 0.55f)
+                };
+                using (var b = new SolidBrush(Color.FromArgb(162, 92, 235)))
+                    g.FillPolygon(b, pts);
+                using (var p = new Pen(Color.FromArgb(230, 200, 255), 2f))
+                    g.DrawPolygon(p, pts);
+                g.FillRectangle(Brushes.DarkSlateBlue, w * 0.26f, h * 0.28f, w * 0.48f, h * 0.32f);
+                g.FillEllipse(Brushes.Magenta, w * 0.4f, h * 0.34f, w * 0.2f, h * 0.2f);
+            }
+            return bmp;
+        }
+
+        private void StartNewGame()
+        {
+            ClearEntities();
+
+            score = 0;
+            lives = 3;
+            level = 1;
+            combo = 1;
+            comboTimer = 0;
+            heat = 0f;
+            overheated = false;
+            invulnTicks = 30;
+            shakeTicks = 0;
+            spawnCooldown = 18;
+            fireCooldown = 0;
+            levelBannerTicks = 75;
+
+            playerBox.Left = (GameWidth - playerBox.Width) / 2;
+            playerBox.Top = GameHeight - 90;
+            playerBox.Visible = true;
+            state = GameState.Playing;
+            SoundFx.PlayLevelUp();
+        }
+
+        private void ClearEntities()
+        {
+            // Dispose dynamic PictureBoxes so memory stays flat across restarts
+            foreach (var b in playerBullets.ToList())
+            {
+                Controls.Remove(b);
+                b.Dispose();
+            }
+            playerBullets.Clear();
+
+            foreach (var eb in enemyBullets.ToList())
+            {
+                Controls.Remove(eb);
+                eb.Dispose();
+            }
+            enemyBullets.Clear();
+
+            foreach (var e in enemies.ToList())
+            {
+                Controls.Remove(e.Sprite);
+                e.Sprite.Dispose();
+            }
+            enemies.Clear();
+
+            explosions.Clear();
+            sparks.Clear();
+            popups.Clear();
+        }
+
+        private void Form1_KeyDown(object sender, KeyEventArgs e)
+        {
+            keysHeld.Add(e.KeyCode);
+
+            if (e.KeyCode == Keys.Enter && state != GameState.Playing)
+                StartNewGame();
+
+            if (e.KeyCode == Keys.Escape && state == GameState.Playing)
+                state = GameState.Start;
+        }
+
+        private void Form1_KeyUp(object sender, KeyEventArgs e)
+        {
+            keysHeld.Remove(e.KeyCode);
+        }
+
+        private void GameLoop_Tick(object sender, EventArgs e)
+        {
+            UpdateStarfield();
+            UpdateEffects();
+
+            if (state == GameState.Playing)
+            {
+                UpdatePlayer();
+                UpdateSpawner();
+                UpdateBullets();
+                UpdateEnemies();
+                CheckLevelProgression();
+            }
+
+            Invalidate(); // triggers OnPaint for HUD, screens, stars, and animations
+        }
+
+        private void UpdateStarfield()
+        {
+            float boost = state == GameState.Playing ? (1f + (level - 1) * 0.35f) : 0.7f;
+            foreach (var s in stars)
+            {
+                s.Y += s.Speed * boost;
+                if (s.Y > GameHeight)
+                {
+                    s.Y = -2;
+                    s.X = rng.Next(0, GameWidth);
+                }
+            }
+        }
+
+        private void UpdatePlayer()
+        {
+            int moveSpeed = 7;
+            if (keysHeld.Contains(Keys.Left) || keysHeld.Contains(Keys.A))
+                playerBox.Left = Math.Max(10, playerBox.Left - moveSpeed);
+            if (keysHeld.Contains(Keys.Right) || keysHeld.Contains(Keys.D))
+                playerBox.Left = Math.Min(GameWidth - playerBox.Width - 10, playerBox.Left + moveSpeed);
+            if (keysHeld.Contains(Keys.Up) || keysHeld.Contains(Keys.W))
+                playerBox.Top = Math.Max(GameHeight / 2, playerBox.Top - 5);
+            if (keysHeld.Contains(Keys.Down) || keysHeld.Contains(Keys.S))
+                playerBox.Top = Math.Min(GameHeight - playerBox.Height - 18, playerBox.Top + 5);
+
+            // Blink player sprite briefly right after getting hit
+            if (invulnTicks > 0)
+            {
+                invulnTicks--;
+                playerBox.Visible = (invulnTicks % 4) < 2;
+            }
+            else
+            {
+                playerBox.Visible = true;
+            }
+
+            if (comboTimer > 0)
+            {
+                comboTimer--;
+                if (comboTimer == 0) combo = 1;
+            }
+
+            if (levelBannerTicks > 0) levelBannerTicks--;
+            if (shakeTicks > 0) shakeTicks--;
+
+            // Blaster cooling logic
+            if (fireCooldown > 0) fireCooldown--;
+            if (overheated)
+            {
+                heat = Math.Max(0, heat - 1.35f);
+                if (heat <= 18) overheated = false;
+            }
+            else
+            {
+                heat = Math.Max(0, heat - 0.65f);
+            }
+
+            if (keysHeld.Contains(Keys.Space) && fireCooldown == 0 && !overheated)
+            {
+                FirePlayerBullet();
+                fireCooldown = 7;
+                heat += 10f;
+                if (heat >= 100f)
+                {
+                    heat = 100f;
+                    overheated = true;
+                    AddPopup(playerBox.Left, playerBox.Top - 16, "OVERHEAT!", Color.Orange);
+                }
+            }
+        }
+
+        private void FirePlayerBullet()
+        {
+            var bullet = new PictureBox
+            {
+                Width = 8,
+                Height = 20,
+                Image = bulletImg,
+                SizeMode = PictureBoxSizeMode.StretchImage,
+                BackColor = Color.Transparent,
+                Left = playerBox.Left + (playerBox.Width / 2) - 4,
+                Top = playerBox.Top - 12
+            };
+            Controls.Add(bullet);
+            playerBullets.Add(bullet);
+            SoundFx.PlayShoot();
+        }
+
+        private void UpdateSpawner()
+        {
+            spawnCooldown--;
+            if (spawnCooldown > 0) return;
+
+            if (level == 1)
+            {
+                SpawnEnemy(EnemyKind.Scout);
+                spawnCooldown = 44;
+            }
+            else if (level == 2)
+            {
+                SpawnEnemy(rng.Next(0, 10) < 6 ? EnemyKind.Raider : EnemyKind.Scout);
+                spawnCooldown = 36;
+            }
+            else
+            {
+                int roll = rng.Next(0, 10);
+                if (roll < 3 && enemies.Count(e => e.Kind == EnemyKind.Carrier) < 2)
+                    SpawnEnemy(EnemyKind.Carrier);
+                else if (roll < 7)
+                    SpawnEnemy(EnemyKind.Raider);
+                else
+                    SpawnEnemy(EnemyKind.Scout);
+
+                spawnCooldown = 34;
+            }
+        }
+
+        private void SpawnEnemy(EnemyKind kind)
+        {
+            int w = 42, h = 34, hp = 1, pts = 100, sx = 0, sy = 3;
+            Image spriteImg = scoutImg;
+
+            if (kind == EnemyKind.Raider)
+            {
+                w = 46; h = 38; hp = 2; pts = 175;
+                sx = rng.Next(0, 2) == 0 ? 3 : -3;
+                sy = 3;
+                spriteImg = raiderImg;
+            }
+            else if (kind == EnemyKind.Carrier)
+            {
+                w = 78; h = 54; hp = 5; pts = 400;
+                sx = rng.Next(0, 2) == 0 ? 2 : -2;
+                sy = 2;
+                spriteImg = carrierImg;
+            }
+
+            var pb = new PictureBox
+            {
+                Size = new Size(w, h),
+                Image = spriteImg,
+                SizeMode = PictureBoxSizeMode.StretchImage,
+                BackColor = Color.Transparent,
+                Left = rng.Next(20, GameWidth - w - 20),
+                Top = -h - 4
+            };
+            Controls.Add(pb);
+
+            enemies.Add(new Enemy
+            {
+                Sprite = pb,
+                Kind = kind,
+                Hp = hp,
+                MaxHp = hp,
+                SpeedX = sx,
+                SpeedY = sy,
+                Points = pts,
+                FireCooldown = rng.Next(45, 110)
+            });
+        }
+
+        private void UpdateBullets()
+        {
+            // ToList() lets us safely remove items from the original list mid-loop
+            foreach (var bullet in playerBullets.ToList())
+            {
+                bullet.Top -= 13;
+
+                if (bullet.Bottom < 0)
+                {
+                    RemovePlayerBullet(bullet);
+                    continue;
+                }
+
+                // Check collision against enemies
+                foreach (var enemy in enemies.ToList())
+                {
+                    if (bullet.Bounds.IntersectsWith(enemy.Sprite.Bounds))
+                    {
+                        RemovePlayerBullet(bullet);
+                        DamageEnemy(enemy, 1);
+                        break;
+                    }
+                }
+            }
+
+            foreach (var eb in enemyBullets.ToList())
+            {
+                eb.Top += 7;
+
+                if (eb.Top > GameHeight)
+                {
+                    RemoveEnemyBullet(eb);
+                    continue;
+                }
+
+                if (invulnTicks == 0 && eb.Bounds.IntersectsWith(playerBox.Bounds))
+                {
+                    RemoveEnemyBullet(eb);
+                    HitPlayer();
+                }
+            }
+        }
+
+        private void UpdateEnemies()
+        {
+            foreach (var enemy in enemies.ToList())
+            {
+                enemy.Sprite.Top += enemy.SpeedY;
+                enemy.Sprite.Left += enemy.SpeedX;
+
+                // Bounce off screen edges for zig-zag movement
+                if (enemy.Sprite.Left <= 8 || enemy.Sprite.Right >= GameWidth - 8)
+                    enemy.SpeedX = -enemy.SpeedX;
+
+                if (enemy.FlashTicks > 0)
+                {
+                    enemy.FlashTicks--;
+                    enemy.Sprite.BackColor = enemy.FlashTicks > 0 ? Color.White : Color.Transparent;
+                }
+
+                // Raiders and Carriers fire back
+                if (enemy.Kind != EnemyKind.Scout)
+                {
+                    enemy.FireCooldown--;
+                    if (enemy.FireCooldown <= 0)
+                    {
+                        FireEnemyBullet(enemy);
+                        enemy.FireCooldown = enemy.Kind == EnemyKind.Carrier ? rng.Next(45, 75) : rng.Next(70, 125);
+                    }
+                }
+
+                // Player body collision
+                if (invulnTicks == 0 && enemy.Sprite.Bounds.IntersectsWith(playerBox.Bounds))
+                {
+                    SpawnExplosion(enemy.Sprite.Left + enemy.Sprite.Width / 2f, enemy.Sprite.Top + enemy.Sprite.Height / 2f, 42, Color.OrangeRed);
+                    RemoveEnemy(enemy);
+                    HitPlayer();
+                    continue;
+                }
+
+                // Remove enemies that drift off the bottom
+                if (enemy.Sprite.Top > GameHeight + 20)
+                    RemoveEnemy(enemy);
+            }
+        }
+
+        private void FireEnemyBullet(Enemy enemy)
+        {
+            var eb = new PictureBox
+            {
+                Width = 10,
+                Height = 14,
+                Image = enemyBulletImg,
+                SizeMode = PictureBoxSizeMode.StretchImage,
+                BackColor = Color.Transparent,
+                Left = enemy.Sprite.Left + (enemy.Sprite.Width / 2) - 5,
+                Top = enemy.Sprite.Bottom - 2
+            };
+            Controls.Add(eb);
+            enemyBullets.Add(eb);
+        }
+
+        private void DamageEnemy(Enemy enemy, int dmg)
+        {
+            enemy.Hp -= dmg;
+            enemy.FlashTicks = 3;
+
+            float cx = enemy.Sprite.Left + enemy.Sprite.Width / 2f;
+            float cy = enemy.Sprite.Top + enemy.Sprite.Height / 2f;
+
+            if (enemy.Hp <= 0)
+            {
+                int gained = enemy.Points * combo;
+                score += gained;
+                if (score > highScore) highScore = score;
+
+                combo = Math.Min(5, combo + 1);
+                comboTimer = 110; // ~2.2 seconds to keep the streak alive
+
+                Color burstColor = enemy.Kind == EnemyKind.Carrier ? Color.MediumPurple :
+                                   enemy.Kind == EnemyKind.Raider ? Color.Orange : Color.Coral;
+                SpawnExplosion(cx, cy, enemy.Kind == EnemyKind.Carrier ? 66 : 44, burstColor);
+                AddPopup(cx - 18, cy - 10, $"+{gained}", combo >= 3 ? Color.Yellow : Color.White);
+                shakeTicks = enemy.Kind == EnemyKind.Carrier ? 9 : 4;
+
+                SoundFx.PlayExplosion();
+                RemoveEnemy(enemy);
+            }
+            else
+            {
+                // Small hit spark animation on armored enemies
+                SpawnSparks(cx, cy, 6, Color.White);
+            }
+        }
+
+        private void HitPlayer()
+        {
+            lives--;
+            combo = 1;
+            comboTimer = 0;
+            invulnTicks = 55;
+            shakeTicks = 12;
+
+            float cx = playerBox.Left + playerBox.Width / 2f;
+            float cy = playerBox.Top + playerBox.Height / 2f;
+            SpawnExplosion(cx, cy, 52, Color.Cyan);
+            SoundFx.PlayPlayerHit();
+
+            if (lives <= 0)
+            {
+                playerBox.Visible = false;
+                state = GameState.GameOver;
+                SoundFx.PlayGameOver();
+            }
+        }
+
+        private void CheckLevelProgression()
+        {
+            if (level == 1 && score >= 600)
+            {
+                level = 2;
+                levelBannerTicks = 80;
+                SoundFx.PlayLevelUp();
+                AddPopup(GameWidth / 2f - 55, GameHeight / 2f - 40, "LEVEL 2!", Color.Cyan);
+            }
+            else if (level == 2 && score >= 1600)
+            {
+                level = 3;
+                levelBannerTicks = 80;
+                SoundFx.PlayLevelUp();
+                AddPopup(GameWidth / 2f - 55, GameHeight / 2f - 40, "LEVEL 3!", Color.Violet);
+            }
+            else if (level == 3 && score >= 3200)
+            {
+                playerBox.Visible = false;
+                state = GameState.Victory;
+                SoundFx.PlayLevelUp();
+            }
+        }
+
+        private void RemovePlayerBullet(PictureBox b)
+        {
+            playerBullets.Remove(b);
+            Controls.Remove(b);
+            b.Dispose();
+        }
+
+        private void RemoveEnemyBullet(PictureBox eb)
+        {
+            enemyBullets.Remove(eb);
+            Controls.Remove(eb);
+            eb.Dispose();
+        }
+
+        private void RemoveEnemy(Enemy enemy)
+        {
+            enemies.Remove(enemy);
+            Controls.Remove(enemy.Sprite);
+            enemy.Sprite.Dispose();
+        }
+
+        private void SpawnExplosion(float x, float y, float maxRadius, Color color)
+        {
+            explosions.Add(new ExplosionEffect
+            {
+                X = x,
+                Y = y,
+                Radius = 6,
+                MaxRadius = maxRadius,
+                Life = 16,
+                MaxLife = 16,
+                BaseColor = color
+            });
+            SpawnSparks(x, y, 14, color);
+        }
+
+        private void SpawnSparks(float x, float y, int count, Color color)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                double angle = rng.NextDouble() * Math.PI * 2;
+                float spd = (float)(1.8 + rng.NextDouble() * 4.2);
+                sparks.Add(new SparkParticle
+                {
+                    X = x,
+                    Y = y,
+                    Vx = (float)Math.Cos(angle) * spd,
+                    Vy = (float)Math.Sin(angle) * spd,
+                    Life = rng.Next(12, 24),
+                    Color = i % 3 == 0 ? Color.White : color
+                });
+            }
+        }
+
+        private void AddPopup(float x, float y, string text, Color color)
+        {
+            popups.Add(new FloatingText { X = x, Y = y, Text = text, Color = color, Life = 32 });
+        }
+
+        private void UpdateEffects()
+        {
+            foreach (var ex in explosions.ToList())
+            {
+                ex.Life--;
+                ex.Radius += (ex.MaxRadius - ex.Radius) * 0.28f;
+                if (ex.Life <= 0) explosions.Remove(ex);
+            }
+
+            foreach (var sp in sparks.ToList())
+            {
+                sp.X += sp.Vx;
+                sp.Y += sp.Vy;
+                sp.Life--;
+                if (sp.Life <= 0) sparks.Remove(sp);
+            }
+
+            foreach (var p in popups.ToList())
+            {
+                p.Y -= 1.2f;
+                p.Life--;
+                if (p.Life <= 0) popups.Remove(p);
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            // Subtle screen shake offset during explosions / hits
+            if (shakeTicks > 0)
+                g.TranslateTransform(rng.Next(-5, 6), rng.Next(-5, 6));
+
+            // Starfield background
+            foreach (var s in stars)
+            {
+                int bright = s.Size == 3 ? 235 : (s.Size == 2 ? 170 : 110);
+                using (var b = new SolidBrush(Color.FromArgb(bright, 210, 225, 255)))
+                    g.FillEllipse(b, s.X, s.Y, s.Size, s.Size);
+            }
+
+            // Carrier HP bars drawn cleanly above armored ships
+            foreach (var enemy in enemies)
+            {
+                if (enemy.MaxHp > 1)
+                {
+                    int barW = enemy.Sprite.Width;
+                    int barX = enemy.Sprite.Left;
+                    int barY = enemy.Sprite.Top - 9;
+                    float pct = Math.Max(0f, enemy.Hp / (float)enemy.MaxHp);
+                    g.FillRectangle(Brushes.DimGray, barX, barY, barW, 4);
+                    g.FillRectangle(Brushes.LimeGreen, barX, barY, barW * pct, 4);
+                }
+            }
+
+            // Animated shockwave rings
+            foreach (var ex in explosions)
+            {
+                int alpha = Math.Max(0, Math.Min(255, (int)(255 * (ex.Life / (float)ex.MaxLife))));
+                using (var p = new Pen(Color.FromArgb(alpha, ex.BaseColor), 3.5f))
+                    g.DrawEllipse(p, ex.X - ex.Radius, ex.Y - ex.Radius, ex.Radius * 2, ex.Radius * 2);
+                using (var core = new SolidBrush(Color.FromArgb(alpha / 2, Color.White)))
+                    g.FillEllipse(core, ex.X - ex.Radius * 0.45f, ex.Y - ex.Radius * 0.45f, ex.Radius * 0.9f, ex.Radius * 0.9f);
+            }
+
+            // Spark particles
+            foreach (var sp in sparks)
+            {
+                int alpha = Math.Max(0, Math.Min(255, sp.Life * 12));
+                using (var b = new SolidBrush(Color.FromArgb(alpha, sp.Color)))
+                    g.FillRectangle(b, sp.X, sp.Y, 3, 3);
+            }
+
+            // Floating score popups
+            using (var popFont = new Font("Consolas", 11, FontStyle.Bold))
+            {
+                foreach (var p in popups)
+                {
+                    int alpha = Math.Max(0, Math.Min(255, p.Life * 9));
+                    using (var b = new SolidBrush(Color.FromArgb(alpha, p.Color)))
+                        g.DrawString(p.Text, popFont, b, p.X, p.Y);
+                }
+            }
+
+            if (state == GameState.Playing)
+                DrawHud(g);
+            else if (state == GameState.Start)
+                DrawStartScreen(g);
+            else if (state == GameState.GameOver)
+                DrawEndScreen(g, "SIGNAL LOST", Color.IndianRed);
+            else if (state == GameState.Victory)
+                DrawEndScreen(g, "SECTOR CLEARED!", Color.LimeGreen);
+        }
+
+        private void DrawHud(Graphics g)
+        {
+            using (var hudFont = new Font("Consolas", 12, FontStyle.Bold))
+            using (var labelFont = new Font("Consolas", 9, FontStyle.Bold))
+            using (var barBg = new SolidBrush(Color.FromArgb(60, 60, 80)))
+            {
+                g.DrawString($"SCORE: {score}", hudFont, Brushes.White, 14, 12);
+                g.DrawString($"LEVEL: {level}/3", hudFont, Brushes.Cyan, 200, 12);
+                g.DrawString($"COMBO: x{combo}", hudFont, combo >= 3 ? Brushes.Yellow : Brushes.LightGray, 350, 12);
+
+                string hearts = new string('♥', Math.Max(0, lives));
+                g.DrawString($"LIVES: {hearts}", hudFont, Brushes.LightCoral, GameWidth - 150, 12);
+
+                // Heat gauge bar
+                g.DrawString("HEAT", labelFont, Brushes.Silver, 14, GameHeight - 28);
+                g.FillRectangle(barBg, 58, GameHeight - 24, 120, 10);
+                Brush heatBrush = overheated ? Brushes.Red : (heat > 70 ? Brushes.Orange : Brushes.DeepSkyBlue);
+                g.FillRectangle(heatBrush, 58, GameHeight - 24, 120 * (heat / 100f), 10);
+                g.DrawRectangle(Pens.White, 58, GameHeight - 24, 120, 10);
+            }
+
+            if (levelBannerTicks > 0)
+            {
+                string title = level == 1 ? "LEVEL 1: OUTPOST DRIFT" :
+                               level == 2 ? "LEVEL 2: ION CROSSFIRE" :
+                                            "LEVEL 3: DREADNOUGHT RUN";
+                using (var bf = new Font("Consolas", 18, FontStyle.Bold))
+                {
+                    var sz = g.MeasureString(title, bf);
+                    g.DrawString(title, bf, Brushes.Yellow, (GameWidth - sz.Width) / 2, 72);
+                }
+            }
+        }
+
+        private void DrawStartScreen(Graphics g)
+        {
+            using (var titleFont = new Font("Consolas", 34, FontStyle.Bold))
+            using (var subFont = new Font("Consolas", 13, FontStyle.Regular))
+            using (var promptFont = new Font("Consolas", 14, FontStyle.Bold))
+            {
+                DrawCenteredText(g, "VOID SALVAGE", titleFont, Brushes.Cyan, 155);
+                DrawCenteredText(g, "3 Levels  •  Combo Streak  •  Heat Management", subFont, Brushes.LightGray, 225);
+                DrawCenteredText(g, "Arrow Keys / WASD  -  Move", subFont, Brushes.White, 290);
+                DrawCenteredText(g, "Space  -  Fire (watch your heat bar!)", subFont, Brushes.White, 322);
+                DrawCenteredText(g, "PRESS ENTER TO LAUNCH", promptFont, Brushes.Yellow, 415);
+
+                if (highScore > 0)
+                    DrawCenteredText(g, $"HIGH SCORE: {highScore}", subFont, Brushes.LightGreen, 465);
+            }
+        }
+
+        private void DrawEndScreen(Graphics g, string headline, Color color)
+        {
+            using (var headFont = new Font("Consolas", 30, FontStyle.Bold))
+            using (var bodyFont = new Font("Consolas", 14, FontStyle.Regular))
+            using (var promptFont = new Font("Consolas", 14, FontStyle.Bold))
+            using (var b = new SolidBrush(color))
+            {
+                DrawCenteredText(g, headline, headFont, b, 175);
+                DrawCenteredText(g, $"FINAL SCORE: {score}", bodyFont, Brushes.White, 255);
+                DrawCenteredText(g, $"HIGH SCORE: {highScore}", bodyFont, Brushes.LightGreen, 290);
+                DrawCenteredText(g, $"REACHED LEVEL: {level} / 3", bodyFont, Brushes.LightGray, 325);
+                DrawCenteredText(g, "PRESS ENTER TO PLAY AGAIN", promptFont, Brushes.Yellow, 405);
+            }
+        }
+
+        private void DrawCenteredText(Graphics g, string text, Font font, Brush brush, float y)
+        {
+            var sz = g.MeasureString(text, font);
+            g.DrawString(text, font, brush, (GameWidth - sz.Width) / 2, y);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                gameTimer?.Stop();
+                gameTimer?.Dispose();
+                playerImg?.Dispose();
+                bulletImg?.Dispose();
+                enemyBulletImg?.Dispose();
+                scoutImg?.Dispose();
+                raiderImg?.Dispose();
+                carrierImg?.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+}
